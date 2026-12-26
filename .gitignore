@@ -21,3 +21,8 @@ docs/src/content/docs/concepts/vendors.md
 # Local coordination state, never part of the repo.
 .claude/
 .superpowers/
+
+# Playwright writes this on every run; it is a local artifact, not state
+# the repo should carry. Tracked by accident until 2026-12-26, where it
+# reached biome and failed CI lint on formatting.
+packages/integration-tests/test-results/
