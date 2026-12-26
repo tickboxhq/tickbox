@@ -13,7 +13,7 @@ export type ConsentApi = {
   deny: (id: string) => void
   grantAll: () => void
   denyAll: () => void
-  save: () => void
+  save: (draft?: Record<string, boolean>) => void
   reset: () => void
   open: () => void
   close: () => void
@@ -58,7 +58,7 @@ export function useConsent(categoryId?: string): ConsentApi | CategoryApi {
     deny: (id) => store.deny(id),
     grantAll: () => store.grantAll(),
     denyAll: () => store.denyAll(),
-    save: () => store.save(),
+    save: (draft?: Record<string, boolean>) => store.save(draft),
     reset: () => store.reset(),
     open: () => store.open(),
     close: () => store.close(),

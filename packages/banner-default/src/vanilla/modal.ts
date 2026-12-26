@@ -67,6 +67,13 @@ export function openModal(
     ]),
   )
 
+  // The visitor's ticks, held here and nowhere else until Save. Dismissing
+  // the modal drops this object with it, which is the whole point: a box
+  // ticked and then abandoned never persisted, never activated a script and
+  // never reached the audit log. Seeded from the stored decisions so Save
+  // with nothing touched re-affirms exactly what was already there.
+  const draft: Record<string, boolean> = { ...store.getState().decisions }
+
   const body = el('div', { class: 'tb-modal-body' })
   for (const cat of store.getState().resolved) {
     const inputId = `tb-cat-${cat.id}`
@@ -81,8 +88,7 @@ export function openModal(
     input.checked = store.getState().decisions[cat.id] === true
     input.disabled = cat.required === true
     input.addEventListener('change', () => {
-      if (input.checked) store.grant(cat.id)
-      else store.deny(cat.id)
+      draft[cat.id] = input.checked
     })
 
     const track = el('span', { class: 'tb-switch-track' }, [
@@ -100,7 +106,7 @@ export function openModal(
   rejectAll.addEventListener('click', () => store.denyAll())
 
   const save = el('button', { type: 'button', class: 'tb-btn tb-btn-primary' }, [copy.saveLabel])
-  save.addEventListener('click', () => store.save())
+  save.addEventListener('click', () => store.save(draft))
 
   dialog.append(el('div', { class: 'tb-modal-foot' }, [rejectAll, save]))
 

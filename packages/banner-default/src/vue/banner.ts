@@ -1,6 +1,6 @@
 import type { ConsentSlotApi } from '@tickboxhq/vue'
 import { ConsentBanner } from '@tickboxhq/vue'
-import { type PropType, defineComponent, h, onMounted, ref, watch } from 'vue'
+import { type PropType, type Ref, defineComponent, h, onMounted, ref, watch } from 'vue'
 import type { BannerCopy } from '../shared/copy.js'
 import { resolveLocalePack } from '../shared/locales/index.js'
 import { sanitiseColor } from '../shared/sanitise.js'
@@ -122,6 +122,11 @@ const BannerInner = defineComponent({
   },
   setup(props) {
     const showModal = ref(false)
+    // The visitor's ticks while the modal is open, held here rather than in
+    // the store: closing the modal drops them, so nothing they did not
+    // confirm is persisted, applied or logged. Re-seeded from the stored
+    // decisions each time the modal opens.
+    const draft = ref<Record<string, boolean>>({})
     const rootRef = ref<HTMLElement | null>(null)
 
     // Apply colour overrides after every render so the values follow theme
@@ -173,6 +178,7 @@ const BannerInner = defineComponent({
                   type: 'button',
                   class: 'tb-btn tb-btn-ghost',
                   onClick: () => {
+                    draft.value = { ...props.api.decisions }
                     showModal.value = true
                   },
                 },
@@ -205,7 +211,7 @@ const BannerInner = defineComponent({
           ],
         ),
         showModal.value
-          ? renderModal(props.api, copy, props.theme, props.remoteTheme, () => {
+          ? renderModal(props.api, copy, props.theme, props.remoteTheme, draft, () => {
               showModal.value = false
             })
           : null,
@@ -219,6 +225,7 @@ function renderModal(
   copy: BannerCopy,
   theme: 'light' | 'dark' | undefined,
   remoteTheme: RemoteTheme | null,
+  draft: Ref<Record<string, boolean>>,
   onClose: () => void,
 ) {
   const themeAttrs = theme ? { 'data-tb-theme': theme } : {}
@@ -278,7 +285,7 @@ function renderModal(
             'div',
             { class: 'tb-modal-body' },
             api.resolved.map((cat) => {
-              const checked = api.decisions[cat.id] === true
+              const checked = draft.value[cat.id] === true
               const id = `tb-cat-${cat.id}`
               return h('div', { key: cat.id, class: 'tb-cat' }, [
                 h('div', { class: 'tb-cat-text' }, [
@@ -296,8 +303,7 @@ function renderModal(
                     disabled: cat.required,
                     onChange: (e: Event) => {
                       const next = (e.target as HTMLInputElement).checked
-                      if (next) api.grant(cat.id)
-                      else api.deny(cat.id)
+                      draft.value = { ...draft.value, [cat.id]: next }
                     },
                   }),
                   h('span', { class: 'tb-switch-track' }, [
@@ -322,7 +328,7 @@ function renderModal(
               {
                 type: 'button',
                 class: 'tb-btn tb-btn-primary',
-                onClick: () => api.save(),
+                onClick: () => api.save(draft.value),
               },
               copy.saveLabel,
             ),

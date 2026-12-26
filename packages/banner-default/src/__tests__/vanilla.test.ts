@@ -138,18 +138,25 @@ describe('openModal', () => {
     close()
   })
 
-  it('grants and denies through the store as toggles change', () => {
+  it('carries toggles in its own draft, leaving the store untouched', () => {
+    // Was 'grants and denies through the store as toggles change', which is
+    // the behaviour the draft replaced: a tick that reached the store
+    // persisted and applied immediately, so a modal abandoned with Escape
+    // left scripts running against a decision the visitor never confirmed.
+    // The draft's effect on Save is covered in 'openModal — the draft'.
     const store = freshStore()
     const close = openModal(store, resolveLocalePack('en').banner, {}, null)
     const analytics = document.querySelector<HTMLInputElement>('#tb-cat-analytics')
 
     analytics!.checked = true
     analytics!.dispatchEvent(new Event('change'))
-    expect(store.getState().decisions.analytics).toBe(true)
+    expect(store.getState().decisions.analytics).toBe(false)
+    expect(store.getState().commitId).toBeNull()
 
     analytics!.checked = false
     analytics!.dispatchEvent(new Event('change'))
     expect(store.getState().decisions.analytics).toBe(false)
+    expect(store.getState().commitId).toBeNull()
     close()
   })
 
@@ -325,11 +332,17 @@ describe('mountConsentUI', () => {
   })
 
   it('keeps the customise button connected across a store emission, so Escape returns focus to it', () => {
-    // Regression guard: toggling a category inside the modal calls
-    // store.grant()/deny(), which emits and used to trigger a full banner
-    // rebuild. That replaced the very node the modal captured as
-    // `previouslyFocused`, so close()'s `.focus()` landed on a detached
-    // element — a spec no-op — and Escape silently dropped focus to <body>.
+    // Regression guard: a store emission while the modal is open used to
+    // trigger a full banner rebuild. That replaced the very node the modal
+    // captured as `previouslyFocused`, so close()'s `.focus()` landed on a
+    // detached element — a spec no-op — and Escape silently dropped focus to
+    // <body>.
+    //
+    // The emission used to come from ticking a category, which called
+    // store.grant(). Modal checkboxes now stay in the modal's own draft and
+    // emit nothing, so the emission is provoked directly — the focus bug
+    // this guards has nothing to do with where the emission came from, and
+    // driving the store is a truer statement of the condition anyway.
     const store = freshStore()
     const unmount = mountConsentUI(store, {})
     const customiseButton = document.querySelectorAll<HTMLButtonElement>(
@@ -339,9 +352,7 @@ describe('mountConsentUI', () => {
     customiseButton.click()
     expect(document.querySelector('.tb-modal')).not.toBeNull()
 
-    const analytics = document.querySelector<HTMLInputElement>('#tb-cat-analytics')
-    analytics!.checked = true
-    analytics!.dispatchEvent(new Event('change'))
+    store.grant('analytics')
     expect(store.getState().decisions.analytics).toBe(true)
 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
@@ -570,5 +581,83 @@ describe('createConsentUI', () => {
     unmount()
     script.remove()
     document.querySelector('script[data-tb-category="analytics"]')?.remove()
+  })
+})
+
+describe('openModal — the draft', () => {
+  // Ticking a box is not answering. Until Save, nothing is stored, nothing is
+  // applied, and nothing reaches the audit log — so a modal abandoned with
+  // Escape leaves the visitor exactly as it found them.
+  function openWith(store: ConsentStore) {
+    return openModal(store, resolveLocalePack('en').banner, {}, null)
+  }
+
+  function analyticsBox() {
+    return document.querySelector<HTMLInputElement>('#tb-cat-analytics')
+  }
+
+  it('does not decide anything while boxes are being ticked', () => {
+    const store = freshStore()
+    openWith(store)
+
+    const cookieBefore = document.cookie
+    const box = analyticsBox()
+    if (!box) throw new Error('analytics checkbox missing')
+    box.checked = true
+    box.dispatchEvent(new Event('change'))
+
+    expect(store.getState().decisions.analytics).toBe(false)
+    expect(store.getState().commitId).toBeNull()
+    // Compared against what was there a moment ago rather than asserted
+    // absent: whether some earlier test left a cookie behind is not what
+    // this test is about, and making it depend on that makes it fail for
+    // reasons that have nothing to do with the draft.
+    expect(document.cookie).toBe(cookieBefore)
+  })
+
+  it('discards the draft when the modal is dismissed', () => {
+    const store = freshStore()
+    const close = openWith(store)
+
+    const box = analyticsBox()
+    if (!box) throw new Error('analytics checkbox missing')
+    box.checked = true
+    box.dispatchEvent(new Event('change'))
+    close()
+
+    expect(store.getState().decisions.analytics).toBe(false)
+    expect(store.getState().commitId).toBeNull()
+  })
+
+  it('commits the draft once on Save', () => {
+    const store = freshStore()
+    openWith(store)
+
+    const box = analyticsBox()
+    if (!box) throw new Error('analytics checkbox missing')
+    box.checked = true
+    box.dispatchEvent(new Event('change'))
+
+    const foot = document.querySelectorAll<HTMLElement>('.tb-modal-foot .tb-btn')
+    foot[foot.length - 1]?.click() // Save
+
+    expect(store.getState().decisions.analytics).toBe(true)
+    expect(store.getState().commitId).not.toBeNull()
+  })
+
+  it('keeps a required category on, even if its box is forced off', () => {
+    const store = freshStore()
+    openWith(store)
+
+    const box = document.querySelector<HTMLInputElement>('#tb-cat-necessary')
+    if (!box) throw new Error('necessary checkbox missing')
+    box.disabled = false
+    box.checked = false
+    box.dispatchEvent(new Event('change'))
+
+    const foot = document.querySelectorAll<HTMLElement>('.tb-modal-foot .tb-btn')
+    foot[foot.length - 1]?.click()
+
+    expect(store.getState().decisions.necessary).toBe(true)
   })
 })

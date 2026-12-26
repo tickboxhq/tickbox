@@ -183,17 +183,46 @@ export class ConsentStore {
     this.update(next, { close: true, commit: true })
   }
 
-  /** Persist the current decisions and close both the banner and the notice. */
-  save(): void {
-    const ts = this.persist(this.state.decisions)
+  /**
+   * Persist the decisions and close both the banner and the notice.
+   *
+   * `draft` is the preference modal's working set — the visitor's ticks,
+   * held by the modal rather than by this store, and handed over whole when
+   * they press Save. Keeping it out of the store is what makes Save one
+   * answer instead of one per checkbox: the ticks never persist, never
+   * activate a script, and never reach the audit log until this call. A
+   * modal closed with Escape simply drops its draft, which is why nothing
+   * the visitor did not confirm is stored.
+   *
+   * Only declared categories are read from it, and a required category is
+   * forced true whatever the draft says — a disabled checkbox that was
+   * tampered with, or a host passing its own object, does not get to refuse
+   * what the config made mandatory.
+   */
+  save(draft?: Record<string, boolean>): void {
+    const decisions = draft ? this.mergeDraft(draft) : this.state.decisions
+    const ts = this.persist(decisions)
     this.state = {
       ...this.state,
+      decisions,
       isOpen: false,
       noticeOpen: false,
       storedAt: ts,
       commitId: nextCommitId(),
     }
     this.emit()
+  }
+
+  /** Narrow a modal draft to the categories it is allowed to decide. */
+  private mergeDraft(draft: Record<string, boolean>): Record<string, boolean> {
+    const next = { ...this.state.decisions }
+    for (const cat of this.state.resolved) {
+      // Object.hasOwn, not `in`: `in` walks the prototype chain, so a draft
+      // naming a category "toString" would read a function off Object.
+      if (!Object.hasOwn(draft, cat.id)) continue
+      next[cat.id] = cat.required ? true : draft[cat.id] === true
+    }
+    return next
   }
 
   open(): void {

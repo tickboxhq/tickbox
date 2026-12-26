@@ -178,6 +178,13 @@ function CustomiseModal({
   const titleId = useId()
   const containerRef = useRef<HTMLDivElement | null>(null)
 
+  // The visitor's ticks, held by the modal and nowhere else until Save.
+  // Unmounting the modal drops them, so a box ticked and then abandoned
+  // never persisted, never activated a script and never reached the audit
+  // log. Seeded once from the stored decisions — deliberately not resynced,
+  // because the draft IS the newer truth while the modal is open.
+  const [draft, setDraft] = useState<Record<string, boolean>>(() => ({ ...api.decisions }))
+
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (e.key === 'Escape') onClose()
@@ -247,7 +254,7 @@ function CustomiseModal({
         </div>
         <div className="tb-modal-body">
           {api.resolved.map((cat) => {
-            const checked = api.decisions[cat.id] === true
+            const checked = draft[cat.id] === true
             const id = `tb-cat-${cat.id}`
             return (
               <div key={cat.id} className="tb-cat">
@@ -265,8 +272,8 @@ function CustomiseModal({
                     checked={checked}
                     disabled={cat.required}
                     onChange={(e) => {
-                      if (e.target.checked) api.grant(cat.id)
-                      else api.deny(cat.id)
+                      const next = e.target.checked
+                      setDraft((d) => ({ ...d, [cat.id]: next }))
                     }}
                   />
                   <span className="tb-switch-track">
@@ -281,7 +288,7 @@ function CustomiseModal({
           <button type="button" className="tb-btn tb-btn-equal" onClick={() => api.denyAll()}>
             {copy.rejectLabel}
           </button>
-          <button type="button" className="tb-btn tb-btn-primary" onClick={() => api.save()}>
+          <button type="button" className="tb-btn tb-btn-primary" onClick={() => api.save(draft)}>
             {copy.saveLabel}
           </button>
         </div>
