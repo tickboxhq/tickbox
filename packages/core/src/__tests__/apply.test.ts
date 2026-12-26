@@ -583,3 +583,49 @@ describe('applyConsent — commit signal', () => {
     document.removeEventListener('tickbox:consent-changed', listener)
   })
 })
+
+describe('applyConsent — two stores on one page', () => {
+  // Unsupported (two stores over one cookie disagree by construction) but
+  // the way it used to fail was silent and in the worst direction: with only
+  // the most recent commit id remembered, A's answer was re-broadcast the
+  // moment anything re-emitted A's state after B had committed, duplicating
+  // a record in the audit log.
+  const config = {
+    jurisdiction: 'auto' as const,
+    policy: { version: '2026-12-26', url: '/privacy' },
+    categories: { necessary: { required: true }, analytics: { vendors: ['google-analytics'] } },
+  }
+
+  beforeEach(() => {
+    vi.resetModules()
+    document.cookie = '__tb_consent=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'
+  })
+
+  afterEach(() => {
+    document.cookie = '__tb_consent=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'
+  })
+
+  it('never replays a commit after another store commits', async () => {
+    const { applyConsent: apply } = await import('../apply.js')
+    const { ConsentStore } = await import('../store.js')
+    const { EU_GDPR } = await import('../jurisdictions/index.js')
+
+    const listener = vi.fn()
+    document.addEventListener('tickbox:consent-changed', listener)
+
+    const opts = { jurisdiction: EU_GDPR, onApply: (s: never) => apply(s) }
+    const a = new ConsentStore(config, opts)
+    const b = new ConsentStore(config, opts)
+    a.hydrate()
+    b.hydrate()
+    listener.mockClear()
+
+    a.grantAll()
+    b.denyAll()
+    a.open() // re-emits A's state, still carrying A's commit id
+
+    expect(listener).toHaveBeenCalledTimes(2)
+
+    document.removeEventListener('tickbox:consent-changed', listener)
+  })
+})

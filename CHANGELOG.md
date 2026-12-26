@@ -9,6 +9,8 @@ Versions follow [Semantic Versioning](https://semver.org/) and the [Keep a Chang
 
   `ConsentState` now carries `commitId`, an opaque process-unique string set by `save()`, `grantAll()`, `denyAll()`, `grant()` and `deny()` — every path that persists a decision — and `null` until the visitor commits one. The event keys on that. An id rather than a counter because a counter restarts at zero for each new store, so a remounted provider (React StrictMode double-mounts in development) would hand `applyConsent` a value it had already seen and either lose a real commit or invent one. `reset()` and `dismissNotice()` leave it alone: the first reopens the banner, where the answer that follows is the record, and the second is documented as closing the notice *without* recording a decision.
 
+  `applyConsent` remembers every id it has dispatched, not just the most recent. Remembering only the last one replayed a stale commit whenever two stores interleaved — A commits, B commits, then anything that re-emits A's state (opening its banner) broadcasts A's answer a second time, since it no longer matches the last id seen. Two stores over one cookie is unsupported, but a duplicated record asserts a decision the visitor made once as though they made it twice, which is a worse fault in an audit log than a missing one.
+
   Sites using `@tickboxhq/cloud` have audit logs that under-record refusals before this version, and the missing records cannot be backfilled.
 
 ### Changed

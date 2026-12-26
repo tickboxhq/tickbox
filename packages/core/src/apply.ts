@@ -140,7 +140,18 @@ function resolveValue(
 // is also why no "first call is hydration" flag is needed any more — a
 // hydrated cookie carries a commit that was logged when it was first made,
 // and arrives here with no commit id of its own.
-let lastDispatchedCommit: string | null = null
+//
+// Every dispatched id, not just the most recent one. Remembering only the
+// last replays a stale commit whenever two stores interleave: A commits
+// (id 1, dispatched), B commits (id 2, now the last seen), then anything at
+// all re-emits A — opening its banner, say — and A's state still carries
+// id 1, which no longer matches, so the same answer is broadcast a second
+// time. A duplicated record asserts a decision the visitor made once as
+// though they made it twice, which is a worse fault in an audit log than a
+// missing one. Two stores over one cookie is already unsupported, but the
+// failure is silent and the Set costs a handful of short strings for the
+// life of the page.
+const dispatchedCommits = new Set<string>()
 
 function dispatchEvent(state: ConsentState): void {
   // A host driving applyConsent directly, with a state it built itself
@@ -148,8 +159,8 @@ function dispatchEvent(state: ConsentState): void {
   // for it: a state that cannot say whether the visitor answered is not
   // evidence that they did.
   const commitId = state.commitId ?? null
-  if (commitId === null || commitId === lastDispatchedCommit) return
-  lastDispatchedCommit = commitId
+  if (commitId === null || dispatchedCommits.has(commitId)) return
+  dispatchedCommits.add(commitId)
   document.dispatchEvent(
     new CustomEvent('tickbox:consent-changed', {
       detail: { decisions: state.decisions, ts: state.storedAt },
