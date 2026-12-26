@@ -186,18 +186,9 @@ export class ConsentStore {
   /**
    * Persist the decisions and close both the banner and the notice.
    *
-   * `draft` is the preference modal's working set — the visitor's ticks,
-   * held by the modal rather than by this store, and handed over whole when
-   * they press Save. Keeping it out of the store is what makes Save one
-   * answer instead of one per checkbox: the ticks never persist, never
-   * activate a script, and never reach the audit log until this call. A
-   * modal closed with Escape simply drops its draft, which is why nothing
-   * the visitor did not confirm is stored.
-   *
-   * Only declared categories are read from it, and a required category is
-   * forced true whatever the draft says — a disabled checkbox that was
-   * tampered with, or a host passing its own object, does not get to refuse
-   * what the config made mandatory.
+   * `draft` is a preference modal's working set, handed over whole on Save
+   * so the whole modal counts as one answer. Only declared categories are
+   * read from it; a required category is forced true whatever it says.
    */
   save(draft?: Record<string, boolean>): void {
     const decisions = draft ? this.mergeDraft(draft) : this.state.decisions
@@ -213,7 +204,6 @@ export class ConsentStore {
     this.emit()
   }
 
-  /** Narrow a modal draft to the categories it is allowed to decide. */
   private mergeDraft(draft: Record<string, boolean>): Record<string, boolean> {
     const next = { ...this.state.decisions }
     for (const cat of this.state.resolved) {

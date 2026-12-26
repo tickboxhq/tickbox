@@ -9,8 +9,17 @@ set -eu
 # Format: <file>:<budget-in-bytes>
 # Update these when you intentionally make a package bigger.
 
+# The list below is a single-quoted string: no apostrophes in it, or the
+# quote closes early and the next line runs as a command.
+#
+# core 18000 -> 18600 on 2026-12-26: ConsentStore.save() gained an optional
+# preference-modal draft plus its mergeDraft helper, +574 bytes measured.
+# The budget also caught ~600 bytes of JSDoc shipping alongside that, since
+# esbuild keeps doc comments on exported declarations — prose on a public
+# method is bytes in every download. That part was trimmed rather than
+# budgeted for.
 budgets='
-packages/core/dist/index.js:18000
+packages/core/dist/index.js:18600
 packages/react/dist/index.js:5500
 packages/vue/dist/index.js:6500
 packages/nuxt/dist/module.mjs:2500
