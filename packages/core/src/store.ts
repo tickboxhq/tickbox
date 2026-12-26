@@ -27,26 +27,45 @@ export type ConsentState = {
   /** Timestamp of the most-recent stored decision, if any. */
   storedAt: number | null
   /**
-   * How many times the visitor has committed an answer — pressing Accept,
-   * Reject, or Save. Starts at 0 and only ever increases.
+   * Identifies the visitor's most recent committed answer — pressing Accept,
+   * Reject, or Save. `null` until they commit one.
    *
    * This is what tells a committed decision apart from every other state
    * change, and `applyConsent` keys the `tickbox:consent-changed` event on
-   * it. Nothing else can: opening the banner, hydrating from the cookie and
-   * ticking a box in the preference modal all leave `decisions` or
-   * `storedAt` looking exactly like a real answer. Most sharply, under an
-   * opt-in jurisdiction every optional category already defaults to false,
-   * so "Reject all" from a first-time visitor produces a `decisions` object
-   * byte-identical to the one they were shown — indistinguishable from a
-   * decision never made, which is how first-visit rejections went
-   * unrecorded.
+   * it. Nothing else can: opening the banner and hydrating from the cookie
+   * both leave `decisions` and `storedAt` looking exactly like a fresh
+   * answer. Most sharply, under an opt-in jurisdiction every optional
+   * category already defaults to false, so "Reject all" from a first-time
+   * visitor produces a `decisions` object byte-identical to the one they
+   * were shown — indistinguishable from a decision never made, which is how
+   * first-visit rejections went unrecorded.
    *
-   * Deliberately not incremented by `reset()`: it reopens the banner, and
-   * the answer that follows is the thing worth recording. Nor by
-   * `dismissNotice()`, whose whole documented purpose is to close the
-   * notice *without* recording a decision.
+   * An opaque, process-unique string rather than a per-store counter: a
+   * counter restarts at zero for every new store, so a provider that
+   * remounts (React StrictMode double-mounts in development, and any SPA
+   * route change can do it) would hand `applyConsent` a count it had already
+   * seen and either lose a real commit or invent one. Ids from this
+   * sequence are never reused, so a remounted store cannot collide with its
+   * predecessor, and `null` on a fresh store means a hydrated cookie — a
+   * past commit, already in the audit log — can never re-dispatch.
+   *
+   * Deliberately stays `null` through `reset()`: it reopens the banner, and
+   * the answer that follows is the thing worth recording. `dismissNotice()`
+   * leaves it untouched for the same reason its own doc comment gives —
+   * closing the notice is explicitly not a decision.
    */
-  commitCount: number
+  commitId: string | null
+}
+
+/**
+ * Process-unique commit ids. Module-scoped rather than per-store so two
+ * stores — or a remounted one — can never mint the same id; see
+ * `ConsentState.commitId`.
+ */
+let commitSeq = 0
+function nextCommitId(): string {
+  commitSeq += 1
+  return `c${commitSeq}`
 }
 
 type Listener = (state: ConsentState) => void
@@ -86,7 +105,7 @@ export class ConsentStore {
       decisions: defaultDecisions(resolved),
       resolved,
       storedAt: null,
-      commitCount: 0,
+      commitId: null,
     }
   }
 
@@ -144,12 +163,12 @@ export class ConsentStore {
   }
 
   grant(id: string): void {
-    this.update({ [id]: true })
+    this.update({ [id]: true }, { commit: true })
   }
 
   deny(id: string): void {
     if (this.isRequired(id)) return
-    this.update({ [id]: false })
+    this.update({ [id]: false }, { commit: true })
   }
 
   grantAll(): void {
@@ -172,7 +191,7 @@ export class ConsentStore {
       isOpen: false,
       noticeOpen: false,
       storedAt: ts,
-      commitCount: this.state.commitCount + 1,
+      commitId: nextCommitId(),
     }
     this.emit()
   }
@@ -219,11 +238,19 @@ export class ConsentStore {
   }
 
   /**
-   * `commit` separates an answer from a step toward one. `grant()` and
-   * `deny()` — the preference modal's checkboxes — persist so a modal closed
-   * with Escape keeps its values, but they are not yet the visitor's answer;
-   * only Accept, Reject or Save is. Leaving them uncommitted is what stops
-   * every individual tick from reaching the audit log as a separate decision.
+   * `commit` marks the state change as the visitor's answer, which is what
+   * puts it in the audit log. Every path that persists a decision sets it,
+   * because a decision that takes effect — scripts activated, Consent Mode
+   * updated — and leaves no record is the one outcome a consent log must
+   * never produce.
+   *
+   * That currently includes the preference modal's per-category checkboxes,
+   * which reach `grant()`/`deny()` and persist immediately, so ticking three
+   * boxes before pressing Save records three answers. Over-recording is the
+   * safe side of this trade and it is where the old behaviour already sat;
+   * making the modal a true draft (nothing persisted, applied or logged
+   * until Save) is the real fix and needs its own decision, because it
+   * changes what closing the modal with Escape does.
    */
   private update(
     partial: Record<string, boolean>,
@@ -236,7 +263,7 @@ export class ConsentStore {
       decisions: next,
       isOpen: opts.close ? false : this.state.isOpen,
       storedAt: ts,
-      commitCount: opts.commit ? this.state.commitCount + 1 : this.state.commitCount,
+      commitId: opts.commit ? nextCommitId() : this.state.commitId,
     }
     this.emit()
   }

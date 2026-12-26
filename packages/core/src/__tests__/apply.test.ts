@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TAG_ATTRIBUTE, applyConsent } from '../apply.js'
 import type { ConsentState } from '../store.js'
 
-function makeState(decisions: Record<string, boolean>, commitCount = 0): ConsentState {
+function makeState(
+  decisions: Record<string, boolean>,
+  commitId: string | null = null,
+): ConsentState {
   return {
     ready: true,
     isOpen: false,
@@ -12,7 +15,7 @@ function makeState(decisions: Record<string, boolean>, commitCount = 0): Consent
     decisions,
     resolved: [],
     storedAt: 1_700_000_000_000,
-    commitCount,
+    commitId,
   }
 }
 
@@ -375,9 +378,8 @@ describe('applyConsent — custom Consent Mode v2 mapping', () => {
 describe('applyConsent — DOM event, called directly', () => {
   // These drive applyConsent with hand-built states rather than a store, the
   // way a host with its own state machine would. `vi.resetModules()` keeps
-  // each one honest: apply.ts holds the last-dispatched commit in module
-  // scope, and without a fresh module these tests decide each other's
-  // outcomes through it.
+  // each one isolated: apply.ts holds the last-dispatched commit id in
+  // module scope, and these tests reuse literal ids.
   beforeEach(() => {
     vi.resetModules()
   })
@@ -388,8 +390,7 @@ describe('applyConsent — DOM event, called directly', () => {
     document.addEventListener('tickbox:consent-changed', listener)
 
     const decisions = { domEventTest: true, marketing: false }
-    apply(makeState(decisions, 0)) // baseline
-    apply(makeState(decisions, 1)) // committed
+    apply(makeState(decisions, 'commit-a'))
 
     expect(listener).toHaveBeenCalledOnce()
     const event = listener.mock.calls[0]?.[0] as CustomEvent
@@ -400,47 +401,46 @@ describe('applyConsent — DOM event, called directly', () => {
     document.removeEventListener('tickbox:consent-changed', listener)
   })
 
-  it('does NOT dispatch when no new answer was committed', async () => {
-    // Hydrate-then-open-then-close: the store emits repeatedly, the visitor
-    // answered nothing, so nothing should reach a listener.
+  it('does NOT dispatch for a state carrying no commit id', async () => {
+    // A state that cannot say whether the visitor answered is not evidence
+    // that they did. Covers hydration, open/close, and any host state built
+    // without a store.
+    const { applyConsent: apply } = await import('../apply.js')
+    const listener = vi.fn()
+    document.addEventListener('tickbox:consent-changed', listener)
+
+    apply(makeState({ noCommit: true }))
+    apply(makeState({ noCommit: false }))
+    apply(makeState({ noCommit: true }))
+
+    expect(listener).not.toHaveBeenCalled()
+    document.removeEventListener('tickbox:consent-changed', listener)
+  })
+
+  it('does NOT re-dispatch the same commit', async () => {
+    // Hydrate-then-open-then-close: the store emits repeatedly off one
+    // answer, and a listener should hear it once.
     const { applyConsent: apply } = await import('../apply.js')
     const listener = vi.fn()
     document.addEventListener('tickbox:consent-changed', listener)
 
     const decisions = { dedupTest: true }
-    apply(makeState(decisions, 1))
-    apply(makeState(decisions, 1))
-    apply(makeState(decisions, 1))
+    apply(makeState(decisions, 'commit-b'))
+    apply(makeState(decisions, 'commit-b'))
+    apply(makeState(decisions, 'commit-b'))
 
-    expect(listener).not.toHaveBeenCalled()
+    expect(listener).toHaveBeenCalledOnce()
     document.removeEventListener('tickbox:consent-changed', listener)
   })
 
-  it('does NOT dispatch when decisions change without a commit', async () => {
-    // The preference modal's checkboxes, in miniature. Changed decisions are
-    // not an answer; this is the half of the old decisions-keyed behaviour
-    // that over-reported.
+  it('dispatches once per commit, including repeats of the same answer', async () => {
     const { applyConsent: apply } = await import('../apply.js')
     const listener = vi.fn()
     document.addEventListener('tickbox:consent-changed', listener)
 
-    apply(makeState({ dedupChange: true }, 2))
-    apply(makeState({ dedupChange: false }, 2))
-    apply(makeState({ dedupChange: true }, 2))
-
-    expect(listener).not.toHaveBeenCalled()
-    document.removeEventListener('tickbox:consent-changed', listener)
-  })
-
-  it('dispatches once per commit', async () => {
-    const { applyConsent: apply } = await import('../apply.js')
-    const listener = vi.fn()
-    document.addEventListener('tickbox:consent-changed', listener)
-
-    apply(makeState({ perCommit: false }, 0)) // baseline
-    apply(makeState({ perCommit: false }, 1))
-    apply(makeState({ perCommit: true }, 2))
-    apply(makeState({ perCommit: true }, 3))
+    apply(makeState({ perCommit: false }, 'commit-c1'))
+    apply(makeState({ perCommit: false }, 'commit-c2'))
+    apply(makeState({ perCommit: true }, 'commit-c3'))
 
     expect(listener).toHaveBeenCalledTimes(3)
     document.removeEventListener('tickbox:consent-changed', listener)
@@ -534,20 +534,25 @@ describe('applyConsent — commit signal', () => {
     document.removeEventListener('tickbox:consent-changed', listener)
   })
 
-  it('does not dispatch while the visitor is still toggling categories', async () => {
-    // Preference-modal checkboxes call grant()/deny() directly. Those
-    // persist so a dismissed modal keeps its values, but they are not the
-    // visitor's answer yet — only Save, Accept or Reject is.
+  it('records a per-category grant as an answer', async () => {
+    // grant()/deny() are the headless adapters' primary API: for a host
+    // rendering its own UI, grant('analytics') IS the visitor answering, and
+    // it persists and applies immediately. Anything that takes effect has to
+    // leave a record, so these commit.
+    //
+    // The consequence, inherited rather than chosen: banner-default's
+    // preference modal wires its checkboxes straight to grant()/deny(), so
+    // ticking three boxes before pressing Save records four answers. Making
+    // the modal a true draft — nothing persisted, applied or logged until
+    // Save — is the fix, and it changes what closing with Escape does, so it
+    // is a product decision rather than a correction to make here.
     const { store, listener } = await freshStore()
 
     store.grant('analytics')
-    store.deny('analytics')
-    store.grant('marketing')
-
-    expect(listener).not.toHaveBeenCalled()
+    expect(listener).toHaveBeenCalledOnce()
 
     store.save()
-    expect(listener).toHaveBeenCalledOnce()
+    expect(listener).toHaveBeenCalledTimes(2)
 
     document.removeEventListener('tickbox:consent-changed', listener)
   })

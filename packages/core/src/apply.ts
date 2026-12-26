@@ -115,14 +115,14 @@ function resolveValue(
   return value ? 'granted' : 'denied'
 }
 
-// The commit count at the last dispatch, so we broadcast
+// The commit id at the last dispatch, so we broadcast
 // `tickbox:consent-changed` once per answer the visitor actually gives and
 // not for the other state changes that reach `onApply`: opening the banner,
-// hydrating from the cookie, closing the notice, ticking a box in the
-// preference modal. Consumers like @tickboxhq/cloud's beacon write one audit
-// record per event, so the count of events has to equal the count of
-// answers. The side-effects above (activateScripts, gtag update) stay
-// idempotent and run on every applyConsent regardless.
+// hydrating from the cookie, closing the notice. Consumers like
+// @tickboxhq/cloud's beacon write one audit record per event, so the count
+// of events has to equal the count of answers. The side-effects above
+// (activateScripts, gtag update) stay idempotent and run on every
+// applyConsent regardless.
 //
 // This used to key on `JSON.stringify(state.decisions)`, which was wrong in
 // both directions and silently so. Under an opt-in jurisdiction every
@@ -131,35 +131,25 @@ function resolveValue(
 // key matched, no event fired, and the rejection never reached the audit
 // log — while acceptances, which do change the decisions, recorded
 // normally. A log that keeps agreement and drops refusal is the worst
-// possible shape for a consent record. In the other direction, each
-// checkbox in the preference modal changed the decisions and so logged a
-// half-made choice as though it were an answer.
+// possible shape for a consent record.
 //
-// `ConsentStore.commitCount` exists for this and is incremented only by
-// save(), grantAll() and denyAll() — see its doc comment.
-let lastDispatchedCommit = 0
-
-// The very first applyConsent call in a page lifecycle is always hydration —
-// framework adapters wire `onApply: applyConsent`, and the store emits once
-// during applyHydration() to set up default state. That emit doesn't
-// represent a user decision, so we skip it and take its commit count as the
-// baseline. A returning visitor hydrates from a cookie that already holds
-// their answer; re-broadcasting it would double-log a decision the audit
-// trail recorded when they first gave it.
-let initialised = false
+// Keyed on an opaque id from `ConsentStore`, never on a counter or on the
+// state's contents: ids are process-unique, so a remounted provider cannot
+// hand us one we have already dispatched, and a store that has not been
+// committed to yet reports `null` and cannot dispatch at all. That `null`
+// is also why no "first call is hydration" flag is needed any more — a
+// hydrated cookie carries a commit that was logged when it was first made,
+// and arrives here with no commit id of its own.
+let lastDispatchedCommit: string | null = null
 
 function dispatchEvent(state: ConsentState): void {
-  // A caller driving applyConsent directly (rather than through a store)
-  // against an older ConsentState has no commitCount; treat it as 0 so the
-  // guard below still holds rather than comparing against undefined.
-  const commits = state.commitCount ?? 0
-  if (!initialised) {
-    initialised = true
-    lastDispatchedCommit = commits
-    return
-  }
-  if (commits === lastDispatchedCommit) return
-  lastDispatchedCommit = commits
+  // A host driving applyConsent directly, with a state it built itself
+  // rather than one from a store, has no commit id. Nothing is dispatched
+  // for it: a state that cannot say whether the visitor answered is not
+  // evidence that they did.
+  const commitId = state.commitId ?? null
+  if (commitId === null || commitId === lastDispatchedCommit) return
+  lastDispatchedCommit = commitId
   document.dispatchEvent(
     new CustomEvent('tickbox:consent-changed', {
       detail: { decisions: state.decisions, ts: state.storedAt },

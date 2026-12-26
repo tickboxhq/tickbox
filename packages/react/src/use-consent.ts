@@ -89,4 +89,5 @@ const initialState: ConsentState = {
   decisions: {},
   resolved: [],
   storedAt: null,
+  commitId: null,
 }
