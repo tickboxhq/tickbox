@@ -16,8 +16,12 @@ Versions follow [Semantic Versioning](https://semver.org/) and the [Keep a Chang
 ### Changed
 - `applyConsent` no longer dispatches `tickbox:consent-changed` for a `ConsentState` a host built itself rather than taking from a `ConsentStore`: with no `commitId` it cannot say whether the visitor answered, and it is not treated as evidence that they did. Hosts driving `applyConsent` directly must carry the store's `commitId` through, or set one of their own per committed answer.
 
+- **The preference modal is now a draft.** Its checkboxes used to call `grant()`/`deny()`, which persist the cookie and apply the effects immediately, so a visitor who ticked "analytics" and then closed the modal with Escape had the script running and consent stored for a decision they never confirmed — and ticking three boxes before Save recorded four separate answers. The modal now holds the ticks itself and hands the whole set to `save(draft)` on Save: one answer, whatever was ticked. Dismissing the modal discards the draft, so **closing with Escape or ✕ no longer keeps unsaved toggles** — the visible behaviour change, and the point of it. Applied across all three surfaces (vanilla, React, Vue).
+
+  `ConsentStore.save()` accepts an optional draft: declared categories only, and a required category is forced `true` whatever the draft says, so a tampered-with disabled checkbox cannot refuse what the config made mandatory. `ConsentApi['save']` in `@tickboxhq/react` and `@tickboxhq/vue` widened to match; existing zero-argument calls are unaffected.
+
 ### Known issues
-- banner-default's preference modal wires its checkboxes straight to `grant()`/`deny()`, which persist and apply immediately, so each tick is recorded as an answer and ticking three boxes before Save records four. The notice's opt-out button doubles for the same reason (`deny()` then `save()`). Over-recording is the safe side of the trade and is where the previous behaviour already sat; `@tickboxhq/cloud`'s own payload dedupe collapses the duplicates before they reach the audit log, so cloud-tier logs are unaffected, but a host listening to the DOM event directly will see them. The real fix is to make the modal a true draft — nothing persisted, applied or logged until Save — which changes what closing it with Escape does and so needs deciding rather than patching.
+- The notice's opt-out button records two answers for one click (`deny()` then `save()`). `@tickboxhq/cloud` collapses them before they reach the API, so cloud-tier logs are unaffected, but a host listening to the DOM event directly will see both.
 
 ## [1.0.1] - 2026-08-11
 
