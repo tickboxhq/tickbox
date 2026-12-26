@@ -69,9 +69,20 @@ export function installBeacon(config: ConsentConfig): () => void {
 
   // Per-isolate cache of the last payload we POSTed (decisions +
   // policyVersion). Skip identical follow-ups so a noisy emitter doesn't
-  // flood the audit log. The SDK >=0.0.18 already gates the DOM event on
-  // decision changes; this is a belt-and-braces guard for older SDK
-  // versions or third-party emitters.
+  // flood the audit log — a third-party script dispatching the event itself,
+  // or an SDK older than the commit-signal fix, which dispatched on every
+  // decision change including each preference-modal checkbox.
+  //
+  // Against a current SDK this guard has one remaining effect, and it is a
+  // deliberate trade: core now dispatches once per committed answer, so a
+  // visitor who re-confirms the SAME answer under the same policy version
+  // (reject, reopen "cookie settings", reject again) produces an event that
+  // is suppressed here, leaving the audit log holding only the first of the
+  // two with its original timestamp. Recording the repeat would cost one
+  // ingest event per re-confirmation against the site's monthly quota for
+  // no change in what was consented to. If "when did this visitor last
+  // confirm" ever becomes a question the log has to answer, drop the key and
+  // price the extra events.
   let lastSentKey = ''
 
   const handler = (event: Event): void => {

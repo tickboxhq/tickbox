@@ -26,6 +26,27 @@ export type ConsentState = {
   resolved: ResolvedCategory[]
   /** Timestamp of the most-recent stored decision, if any. */
   storedAt: number | null
+  /**
+   * How many times the visitor has committed an answer — pressing Accept,
+   * Reject, or Save. Starts at 0 and only ever increases.
+   *
+   * This is what tells a committed decision apart from every other state
+   * change, and `applyConsent` keys the `tickbox:consent-changed` event on
+   * it. Nothing else can: opening the banner, hydrating from the cookie and
+   * ticking a box in the preference modal all leave `decisions` or
+   * `storedAt` looking exactly like a real answer. Most sharply, under an
+   * opt-in jurisdiction every optional category already defaults to false,
+   * so "Reject all" from a first-time visitor produces a `decisions` object
+   * byte-identical to the one they were shown — indistinguishable from a
+   * decision never made, which is how first-visit rejections went
+   * unrecorded.
+   *
+   * Deliberately not incremented by `reset()`: it reopens the banner, and
+   * the answer that follows is the thing worth recording. Nor by
+   * `dismissNotice()`, whose whole documented purpose is to close the
+   * notice *without* recording a decision.
+   */
+  commitCount: number
 }
 
 type Listener = (state: ConsentState) => void
@@ -65,6 +86,7 @@ export class ConsentStore {
       decisions: defaultDecisions(resolved),
       resolved,
       storedAt: null,
+      commitCount: 0,
     }
   }
 
@@ -133,19 +155,25 @@ export class ConsentStore {
   grantAll(): void {
     const next: Record<string, boolean> = {}
     for (const r of this.state.resolved) next[r.id] = true
-    this.update(next, { close: true })
+    this.update(next, { close: true, commit: true })
   }
 
   denyAll(): void {
     const next: Record<string, boolean> = {}
     for (const r of this.state.resolved) next[r.id] = r.required
-    this.update(next, { close: true })
+    this.update(next, { close: true, commit: true })
   }
 
   /** Persist the current decisions and close both the banner and the notice. */
   save(): void {
     const ts = this.persist(this.state.decisions)
-    this.state = { ...this.state, isOpen: false, noticeOpen: false, storedAt: ts }
+    this.state = {
+      ...this.state,
+      isOpen: false,
+      noticeOpen: false,
+      storedAt: ts,
+      commitCount: this.state.commitCount + 1,
+    }
     this.emit()
   }
 
@@ -190,7 +218,17 @@ export class ConsentStore {
     return this.state.resolved.find((r) => r.id === id)?.required === true
   }
 
-  private update(partial: Record<string, boolean>, opts: { close?: boolean } = {}): void {
+  /**
+   * `commit` separates an answer from a step toward one. `grant()` and
+   * `deny()` — the preference modal's checkboxes — persist so a modal closed
+   * with Escape keeps its values, but they are not yet the visitor's answer;
+   * only Accept, Reject or Save is. Leaving them uncommitted is what stops
+   * every individual tick from reaching the audit log as a separate decision.
+   */
+  private update(
+    partial: Record<string, boolean>,
+    opts: { close?: boolean; commit?: boolean } = {},
+  ): void {
     const next = { ...this.state.decisions, ...partial }
     const ts = this.persist(next)
     this.state = {
@@ -198,6 +236,7 @@ export class ConsentStore {
       decisions: next,
       isOpen: opts.close ? false : this.state.isOpen,
       storedAt: ts,
+      commitCount: opts.commit ? this.state.commitCount + 1 : this.state.commitCount,
     }
     this.emit()
   }

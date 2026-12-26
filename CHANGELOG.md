@@ -4,6 +4,13 @@ Versions follow [Semantic Versioning](https://semver.org/) and the [Keep a Chang
 
 ## [Unreleased]
 
+### Fixed
+- **Consent decisions were recorded asymmetrically: acceptances reached the audit log, refusals did not.** `applyConsent` keyed the `tickbox:consent-changed` event on `JSON.stringify(state.decisions)`, so it dispatched only when the decisions object changed. Under an opt-in jurisdiction every optional category already defaults to `false`, so a first-time visitor pressing "Reject all" produced decisions byte-identical to the ones they were shown — the key matched, no event fired, and `@tickboxhq/cloud` wrote no record. Accepting changes the decisions, so it logged normally. A DUAA notice acknowledgement ("Got it") and a Save with the defaults left alone were lost the same way. The same key over-reported in the other direction: each checkbox in the preference modal changed the decisions and so logged a half-made choice as though it were an answer.
+
+  `ConsentState` now carries `commitCount`, incremented only by `save()`, `grantAll()` and `denyAll()` — the three methods every Accept, Reject, Save and acknowledge button routes through — and the event is keyed on that instead. Deliberately not incremented by `reset()` (it reopens the banner; the answer that follows is what's worth recording) or `dismissNotice()` (whose documented purpose is closing the notice *without* recording a decision). Cookie persistence is unchanged, so a preference modal closed with Escape still keeps its toggles.
+
+  Sites using `@tickboxhq/cloud` have audit logs that under-record refusals before this version; the missing records cannot be backfilled. Hosts that consume `tickbox:consent-changed` directly will now receive events for first-visit rejections and acknowledgements, and will stop receiving one per modal checkbox. Callers driving `applyConsent` with their own hand-built `ConsentState` must advance `commitCount` to signal a committed answer; an absent value is treated as `0`.
+
 ## [1.0.1] - 2026-08-11
 
 ### Fixed

@@ -1,16 +1,18 @@
 // @vitest-environment happy-dom
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TAG_ATTRIBUTE, applyConsent } from '../apply.js'
 import type { ConsentState } from '../store.js'
 
-function makeState(decisions: Record<string, boolean>): ConsentState {
+function makeState(decisions: Record<string, boolean>, commitCount = 0): ConsentState {
   return {
     ready: true,
     isOpen: false,
+    noticeOpen: false,
     decisions,
     resolved: [],
     storedAt: 1_700_000_000_000,
+    commitCount,
   }
 }
 
@@ -370,51 +372,209 @@ describe('applyConsent — custom Consent Mode v2 mapping', () => {
   })
 })
 
-describe('applyConsent — DOM event', () => {
-  it('dispatches tickbox:consent-changed with decisions in detail', () => {
+describe('applyConsent — DOM event, called directly', () => {
+  // These drive applyConsent with hand-built states rather than a store, the
+  // way a host with its own state machine would. `vi.resetModules()` keeps
+  // each one honest: apply.ts holds the last-dispatched commit in module
+  // scope, and without a fresh module these tests decide each other's
+  // outcomes through it.
+  beforeEach(() => {
+    vi.resetModules()
+  })
+
+  it('dispatches tickbox:consent-changed with decisions in detail', async () => {
+    const { applyConsent: apply } = await import('../apply.js')
     const listener = vi.fn()
     document.addEventListener('tickbox:consent-changed', listener)
 
-    // Use a decision shape unique to this test — applyConsent dedupes
-    // identical decisions across calls (module-level cache).
     const decisions = { domEventTest: true, marketing: false }
-    const state = makeState(decisions)
-    applyConsent(state)
+    apply(makeState(decisions, 0)) // baseline
+    apply(makeState(decisions, 1)) // committed
 
     expect(listener).toHaveBeenCalledOnce()
     const event = listener.mock.calls[0]?.[0] as CustomEvent
     expect(event.type).toBe('tickbox:consent-changed')
     expect(event.detail.decisions).toEqual(decisions)
-    expect(event.detail.ts).toBe(state.storedAt)
+    expect(event.detail.ts).toBe(1_700_000_000_000)
 
     document.removeEventListener('tickbox:consent-changed', listener)
   })
 
-  it('does NOT dispatch a duplicate event for unchanged decisions', () => {
-    // Hydrate-then-open-then-close pattern — the store emits multiple
-    // times but the user's decisions never changed, so we shouldn't
-    // flood listeners (or downstream audit logs).
+  it('does NOT dispatch when no new answer was committed', async () => {
+    // Hydrate-then-open-then-close: the store emits repeatedly, the visitor
+    // answered nothing, so nothing should reach a listener.
+    const { applyConsent: apply } = await import('../apply.js')
     const listener = vi.fn()
     document.addEventListener('tickbox:consent-changed', listener)
 
     const decisions = { dedupTest: true }
-    applyConsent(makeState(decisions))
-    applyConsent(makeState(decisions))
-    applyConsent(makeState(decisions))
+    apply(makeState(decisions, 1))
+    apply(makeState(decisions, 1))
+    apply(makeState(decisions, 1))
 
-    expect(listener).toHaveBeenCalledOnce()
+    expect(listener).not.toHaveBeenCalled()
     document.removeEventListener('tickbox:consent-changed', listener)
   })
 
-  it('dispatches again when decisions actually change', () => {
+  it('does NOT dispatch when decisions change without a commit', async () => {
+    // The preference modal's checkboxes, in miniature. Changed decisions are
+    // not an answer; this is the half of the old decisions-keyed behaviour
+    // that over-reported.
+    const { applyConsent: apply } = await import('../apply.js')
     const listener = vi.fn()
     document.addEventListener('tickbox:consent-changed', listener)
 
-    applyConsent(makeState({ dedupChange: true }))
-    applyConsent(makeState({ dedupChange: false }))
-    applyConsent(makeState({ dedupChange: true }))
+    apply(makeState({ dedupChange: true }, 2))
+    apply(makeState({ dedupChange: false }, 2))
+    apply(makeState({ dedupChange: true }, 2))
+
+    expect(listener).not.toHaveBeenCalled()
+    document.removeEventListener('tickbox:consent-changed', listener)
+  })
+
+  it('dispatches once per commit', async () => {
+    const { applyConsent: apply } = await import('../apply.js')
+    const listener = vi.fn()
+    document.addEventListener('tickbox:consent-changed', listener)
+
+    apply(makeState({ perCommit: false }, 0)) // baseline
+    apply(makeState({ perCommit: false }, 1))
+    apply(makeState({ perCommit: true }, 2))
+    apply(makeState({ perCommit: true }, 3))
 
     expect(listener).toHaveBeenCalledTimes(3)
+    document.removeEventListener('tickbox:consent-changed', listener)
+  })
+})
+
+/**
+ * The commit signal, driven through a real store rather than hand-built
+ * states — the bug these cover only appears in production wiring, where
+ * `onApply: applyConsent` sees every emit the store makes, not just the
+ * ones a test chooses to forward.
+ *
+ * `vi.resetModules()` per test is load-bearing: apply.ts keeps the
+ * last-dispatched commit in module scope, so without a fresh module a
+ * counter left behind by an earlier test decides whether this one's
+ * hydration dispatches.
+ */
+describe('applyConsent — commit signal', () => {
+  const config = {
+    jurisdiction: 'auto' as const,
+    policy: { version: '2026-12-26', url: '/privacy' },
+    categories: {
+      necessary: { required: true },
+      analytics: { vendors: ['google-analytics'] },
+      marketing: { vendors: ['meta-pixel'] },
+    },
+  }
+
+  beforeEach(() => {
+    vi.resetModules()
+    document.cookie = '__tb_consent=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'
+  })
+
+  afterEach(() => {
+    document.cookie = '__tb_consent=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/'
+  })
+
+  async function freshStore() {
+    const { applyConsent } = await import('../apply.js')
+    const { ConsentStore } = await import('../store.js')
+    const { EU_GDPR } = await import('../jurisdictions/index.js')
+    const listener = vi.fn()
+    document.addEventListener('tickbox:consent-changed', listener)
+    const store = new ConsentStore(config, {
+      jurisdiction: EU_GDPR,
+      onApply: (s) => applyConsent(s),
+    })
+    store.hydrate()
+    listener.mockClear() // hydration is the baseline, never a decision
+    return { store, listener }
+  }
+
+  it('dispatches when a first-time visitor rejects everything', async () => {
+    // The regression this whole change exists for. Under an opt-in
+    // jurisdiction every non-required category already defaults to false,
+    // so denyAll() produces a decisions object byte-identical to the
+    // pre-answer defaults. Keyed on decisions, that looked like "nothing
+    // changed" and the rejection never reached the audit log.
+    const { store, listener } = await freshStore()
+
+    store.denyAll()
+
+    expect(listener).toHaveBeenCalledOnce()
+    const event = listener.mock.calls[0]?.[0] as CustomEvent
+    expect(event.detail.decisions).toEqual({
+      necessary: true,
+      analytics: false,
+      marketing: false,
+    })
+    expect(event.detail.ts).toBe(store.getState().storedAt)
+
+    document.removeEventListener('tickbox:consent-changed', listener)
+  })
+
+  it('dispatches when a first-time visitor accepts everything', async () => {
+    // Never broken — accepting differs from the defaults, so the old
+    // decisions-keyed check caught it. Here to prove the new signal did not
+    // trade one missing case for another.
+    const { store, listener } = await freshStore()
+
+    store.grantAll()
+
+    expect(listener).toHaveBeenCalledOnce()
+    const event = listener.mock.calls[0]?.[0] as CustomEvent
+    expect(event.detail.decisions).toEqual({
+      necessary: true,
+      analytics: true,
+      marketing: true,
+    })
+
+    document.removeEventListener('tickbox:consent-changed', listener)
+  })
+
+  it('does not dispatch while the visitor is still toggling categories', async () => {
+    // Preference-modal checkboxes call grant()/deny() directly. Those
+    // persist so a dismissed modal keeps its values, but they are not the
+    // visitor's answer yet — only Save, Accept or Reject is.
+    const { store, listener } = await freshStore()
+
+    store.grant('analytics')
+    store.deny('analytics')
+    store.grant('marketing')
+
+    expect(listener).not.toHaveBeenCalled()
+
+    store.save()
+    expect(listener).toHaveBeenCalledOnce()
+
+    document.removeEventListener('tickbox:consent-changed', listener)
+  })
+
+  it('dispatches once per commit, even when the decisions are unchanged', async () => {
+    // Re-rejecting after reopening the banner is a second, separately
+    // evidenced refusal, not a duplicate to suppress.
+    const { store, listener } = await freshStore()
+
+    store.denyAll()
+    store.open()
+    store.denyAll()
+
+    expect(listener).toHaveBeenCalledTimes(2)
+
+    document.removeEventListener('tickbox:consent-changed', listener)
+  })
+
+  it('does not dispatch for opening or closing the banner', async () => {
+    const { store, listener } = await freshStore()
+
+    store.open()
+    store.close()
+    store.open()
+
+    expect(listener).not.toHaveBeenCalled()
+
     document.removeEventListener('tickbox:consent-changed', listener)
   })
 })
